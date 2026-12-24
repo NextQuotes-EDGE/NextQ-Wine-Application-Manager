@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+data_root="${XDG_DATA_HOME:-$HOME/.local/share}/parrot-wine32"
+apps_root="$data_root/apps"
+image="localhost/parrot-wine32:10.0-repack-6"
+host_uid="$(id -u)"
+host_gid="$(id -g)"
+arch=win64
+prefix=prefix64
+force_x11=0
+smoke_test=0
+
+usage() {
+    printf 'Usage: %s [--32|--64] [--x11] APP.exe [args...]\n' "${0##*/}" >&2
+    printf '       %s [--32|--64] [--x11] --smoke-test\n' "${0##*/}" >&2
+    printf 'Applications must be inside %s\n' "$apps_root" >&2
+    printf 'Networking is disabled. Wayland is preferred; X11 uses host IPC for MIT-SHM.\n' >&2
+}
+
+while (($#)); do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --32)
+            arch=win32
+            prefix=prefix32
+            shift
+            ;;
+        --64)
+            arch=win64
+            prefix=prefix64
+            shift
+            ;;
+        --x11)
+            force_x11=1
+            shift
+            ;;
+        --smoke-test)
+            smoke_test=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            usage
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ "$host_uid" == 0 ]]; then
+    printf 'Run this launcher as an unprivileged user with rootless Podman.\n' >&2
+    exit 1
+fi
+
+if [[ "$(podman info --format '{{.Host.Security.Rootless}}')" != true ]]; then
+    printf 'Refusing to run outside rootless Podman.\n' >&2
+    exit 1
+fi
+
+if ! podman image exists "$image"; then
+    printf 'Image is missing; run scripts/install.sh first: %s\n' "$image" >&2
+    exit 1
+fi
+
+image_user="$(podman image inspect --format '{{.Config.User}}' "$image")"
+if [[ "$image_user" != "$host_uid:$host_gid" ]]; then
+    printf 'Image user %s does not match this user (%s:%s); rebuild with scripts/build-image.sh.\n' \
+        "$image_user" "$host_uid" "$host_gid" >&2
+    exit 1
+fi
+
+data_root="$(realpath -e -- "$data_root")"
+apps_expected="$data_root/apps"
+apps_root="$(realpath -e -- "$apps_expected")"
+if [[ "$apps_root" != "$apps_expected" ]]; then
+    printf 'Refusing an apps directory that resolves outside the managed data directory.\n' >&2
+    exit 1
+fi
+
+if [[ "$smoke_test" == 1 ]]; then
+    if (($# != 0)); then
+        printf 'Do not pass an application path with --smoke-test.\n' >&2
+        exit 2
+    fi
+    container_app=notepad.exe
+    app_args=()
+else
+    if (($# == 0)); then
+        usage
+        exit 2
+    fi
+    app_arg=$1
+    shift
+    if [[ "$app_arg" = /* ]]; then
+        app_path="$(realpath -e -- "$app_arg")"
+    else
+        app_path="$(realpath -e -- "$apps_root/$app_arg")"
+    fi
+    case "$app_path" in
+        "$apps_root"/*) ;;
+        *)
+            printf 'Refusing an application outside the controlled apps directory.\n' >&2
+            exit 1
+            ;;
+    esac
+    if [[ ! -f "$app_path" ]]; then
+        printf 'Not a regular application file: %s\n' "$app_path" >&2
+        exit 1
+    fi
+    relative_app="${app_path#"$apps_root"/}"
+    container_app="/wine/apps/$relative_app"
+    app_args=("$@")
+fi
+
+prefix_expected="$data_root/$prefix"
+prefix_root="$(realpath -e -- "$prefix_expected")"
+if [[ "$prefix_root" != "$prefix_expected" || ! -f "$prefix_root/system.reg" ]]; then
+    printf 'Wine prefix is missing, incomplete, or redirected: %s\n' "$prefix_expected" >&2
+    printf 'Run scripts/setup-container.sh to initialize both prefixes.\n' >&2
+    exit 1
+fi
+
+podman_args=(
+    run --rm --pull=never
+    --label io.parrot-wine32.managed=true
+    --userns=keep-id
+    --network=none
+    --cap-drop=all
+    --security-opt=no-new-privileges
+    --mount "type=bind,src=$apps_root,dst=/wine/apps,ro"
+    --mount "type=bind,src=$prefix_root,dst=/wine/prefix,rw"
+    --env "WINEARCH=$arch"
+    --env WINEPREFIX=/wine/prefix
+    --env HOME=/home/wineuser
+    --env XDG_RUNTIME_DIR=/home/wineuser/.runtime
+    --workdir /wine/apps
+    --entrypoint /bin/sh
+)
+
+wayland_socket=
+if [[ "$force_x11" == 0 \
+    && "${XDG_SESSION_TYPE:-}" == wayland \
+    && -n "${WAYLAND_DISPLAY:-}" \
+    && -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    if [[ "$WAYLAND_DISPLAY" = /* ]]; then
+        wayland_socket="$WAYLAND_DISPLAY"
+    else
+        wayland_socket="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+    fi
+fi
+
+if [[ -n "$wayland_socket" && -S "$wayland_socket" ]]; then
+    podman_args+=(
+        --mount "type=bind,src=$wayland_socket,dst=/home/wineuser/.runtime/wayland-0,ro"
+        --env WAYLAND_DISPLAY=wayland-0
+        --env WINEDLLOVERRIDES=winewayland.drv=b
+    )
+else
+    display="${DISPLAY:-}"
+    authority="${XAUTHORITY:-$HOME/.Xauthority}"
+    if [[ -z "$display" || ! -r "$authority" ]]; then
+        printf 'No usable Wayland socket or authenticated local X11 display found.\n' >&2
+        exit 1
+    fi
+
+    case "$display" in
+        unix*) display="${display#unix}"; display="${display#/}" ;;
+        :*) ;;
+        *)
+            printf 'Only local Unix-domain X11 displays are supported.\n' >&2
+            exit 1
+            ;;
+    esac
+    display="${display#:}"
+    display_number="${display%%.*}"
+    if [[ ! "$display_number" =~ ^[0-9]+$ ]]; then
+        printf 'Unsupported DISPLAY value: %s\n' "$DISPLAY" >&2
+        exit 1
+    fi
+
+    x11_socket="/tmp/.X11-unix/X$display_number"
+    authority="$(realpath -e -- "$authority")"
+    if [[ ! -S "$x11_socket" ]]; then
+        printf 'X11 socket is unavailable: %s\n' "$x11_socket" >&2
+        exit 1
+    fi
+
+    printf 'Using X11: this transient application container shares host IPC for MIT-SHM.\n' >&2
+    podman_args+=(
+        --ipc=host
+        --mount "type=bind,src=$x11_socket,dst=$x11_socket,ro"
+        --mount "type=bind,src=$authority,dst=/run/wine/xauthority,ro"
+        --env "DISPLAY=$DISPLAY"
+        --env XAUTHORITY=/run/wine/xauthority
+    )
+fi
+
+exec podman "${podman_args[@]}" "$image" -ec 'exec wine "$@"' sh "$container_app" "${app_args[@]}"

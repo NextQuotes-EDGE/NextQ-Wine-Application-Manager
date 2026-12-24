@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+apps/
+data/
+prefix32/
+prefix64/
+*.exe
+*.msi
+*.lnk
+*.zip
+*.tar
+*.tar.gz
+*.tar.zst
+__pycache__/

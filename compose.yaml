@@ -1,0 +1,16 @@
+services:
+  wine32-shell:
+    image: localhost/parrot-wine32:10.0-repack-6
+    container_name: parrot-wine32-shell
+    userns_mode: keep-id
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      io.parrot-wine32.managed: "true"
+    command:
+      - sleep
+      - infinity
+    restart: "no"
