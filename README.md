@@ -5,10 +5,12 @@ amd64 Parrot/Debian host. Wine is installed only in a Debian 13 (Trixie)
 container; this project does not add host APT repositories or install Wine on
 the host.
 
-This repository provides the runtime foundation for the planned NextQ Wine
-desktop manager. It currently ships the `parrot-wine32` command-line runtime;
-the Tauri/React desktop interface, application catalogue, and per-application
-prefix management are not implemented yet.
+This repository provides the runtime foundation for NextQ Wine and an early
+Tauri/React desktop foundation. The desktop app currently has a compact-first
+dashboard, persisted Compact/Comfortable/Spacious density settings, and
+read-only local runtime identity discovery. Application installation,
+catalogue browsing, and per-application prefix management are not implemented
+yet.
 
 The image pins the Debian amd64 base digest, Debian's signed package snapshot
 from `20261218T000000Z`, and Wine `10.0~repack-6`. The package set includes
@@ -108,13 +110,14 @@ when the script exits.
 See [Installation](docs/INSTALL.md), [Troubleshooting](docs/TROUBLESHOOTING.md),
 and [Test results](docs/TEST_RESULTS.md).
 
-## Planned desktop interface
+## Desktop application foundation
 
-The planned native desktop interface will default to Compact density and offer
-Compact, Comfortable, and Spacious modes. Density will adjust component
-typography, spacing, controls, navigation, and cards directly—without browser
-zoom or whole-interface CSS transforms. The desktop interface is not included
-in the current runtime.
+The Tauri 2 + React 19 app lives in [`desktop/nextq-wine`](desktop/nextq-wine).
+It defaults to Compact density and offers Comfortable and Spacious modes.
+Density changes actual component typography, spacing, controls, navigation,
+and cards—without browser zoom or whole-interface CSS transforms. See the
+[desktop development guide](desktop/nextq-wine/README.md). Native Linux builds
+require GTK/WebKitGTK prerequisites; setup does not install host packages.
 
 ## Prefix backup and restore
 
