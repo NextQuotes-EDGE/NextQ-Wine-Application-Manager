@@ -15,8 +15,8 @@ HTTPS for the Wine package indexes and downloads.
 ## Install
 
 Requirements: rootless Podman, Bash, `realpath`, and an active local X11 or
-Wayland desktop. Building the image requires Internet access to the official
-Debian snapshot service.
+Wayland desktop. X11/XWayland use additionally requires `xauth`. Building the
+image requires Internet access to the official Debian snapshot service.
 
 ```bash
 ./scripts/install.sh
@@ -47,9 +47,25 @@ the Windows program. `--help` lists the launcher options.
 - Wayland is preferred when the session and socket are available. Only the
   selected Wayland socket is mounted, read-only.
 - Local X11 is supported as a fallback and can be forced with `--x11`. It
-  mounts one X socket and one read-only Xauthority file. A transient X11
-  runner uses `--ipc=host` because Wine's MIT-SHM requests failed with a
-  private IPC namespace on the verified host.
+  mounts one X socket and a private read-only authority file containing only
+  the selected display's authentication entry. A transient X11 runner uses
+  `--ipc=host` because Wine's MIT-SHM requests failed with a private IPC
+  namespace on the verified host.
+- Wine 10's Wayland driver does not implement clipboard transfer. On a
+  Wayland desktop, use `--clipboard` to select XWayland; on X11, Wine's X11
+  driver uses the normal X selections. This shares the X11 session, so only
+  enable it for applications you trust.
+- The private exchange area is created below
+  `${XDG_DATA_HOME:-$HOME/.local/share}/parrot-wine32/exchange/`. Put files in
+  `host-to-wine/` for read-only access from Windows apps at
+  `/wine/exchange/host-to-wine/`; save exported files to
+  `wine-to-host/` at `/wine/exchange/wine-to-host/`. The directories are
+  owner-only; symlinks, special files, and hard links are rejected. Use
+  `--no-exchange` to omit both mounts.
+- Wine's X11 driver implements Xdnd, but desktop file-manager drag-and-drop
+  through XWayland has not been verified. Wine 10's native Wayland driver
+  lacks native drag-and-drop. Exchange folders are file transfer, not
+  drag-and-drop.
 - No D-Bus, audio, or entire host runtime directory is mounted.
 - GUI smoke tests use Wine's built-in Notepad; no Windows application binary
   is distributed:
@@ -65,9 +81,10 @@ Close the Notepad window to end a smoke test.
 ## Isolation defaults
 
 Each app run is transient and rootless, uses `--network=none`, drops all
-capabilities, and enables `no-new-privileges`. The apps directory is mounted
-read-only; only the selected Wine prefix is writable. No privileged container
-or broad host-filesystem mount is used.
+capabilities, and enables `no-new-privileges`. The apps directory and
+host-to-Wine exchange directory are mounted read-only. Only the selected Wine
+prefix and the dedicated Wine-to-host exchange directory are writable. No
+privileged container or broad host-filesystem mount is used.
 
 The network-disabled default means Windows installers or apps that need
 Internet access will not connect. This release intentionally does not enable
@@ -86,6 +103,14 @@ when the script exits.
 See [Installation](docs/INSTALL.md), [Troubleshooting](docs/TROUBLESHOOTING.md),
 and [Test results](docs/TEST_RESULTS.md).
 
+## Prefix backup and restore
+
+`./scripts/backup-prefixes.sh` backs up both architectures to the private
+`backups/` directory with a SHA-256 sidecar. Restore with
+`./scripts/restore-prefixes.sh /absolute/path/to/backup.tar.gz`; replacing
+existing prefixes requires explicit confirmation and creates a recovery backup.
+See [Backup and recovery](docs/BACKUP_RECOVERY.md).
+
 ## Optional persistent shell
 
 After building the image, `compose.yaml` can start an optional rootless,
@@ -97,17 +122,16 @@ podman compose exec wine32-shell /bin/sh
 podman compose down
 ```
 
-The GUI launcher does not depend on this optional container. The rollback
-script only targets the optional container named `parrot-wine32-shell` and the
-`localhost/parrot-wine32:10.0-repack-6` image. It never targets the existing
-`wine32-debian13` container.
+The GUI launcher does not depend on this optional container. Rollback validates
+the project label/version, restores the previous v1.1.0 image and launcher
+when available, and never targets the existing `wine32-debian13` container.
 
 ## Project contents
 
 - `Containerfile` and `compose.yaml`: pinned Debian/Wine image and optional
   rootless shell configuration.
-- `scripts/`: build, installation, prefix setup, verification, cleanup, and
-  rollback.
+- `scripts/`: build, installation, prefix setup, backup/restore, verification,
+  cleanup, and rollback.
 - `bin/parrot-wine32`: host-side Windows GUI launcher.
 - `docs/`: installation, test results, and troubleshooting.
 

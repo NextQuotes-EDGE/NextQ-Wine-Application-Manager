@@ -48,6 +48,35 @@ Use the launcher's `--x11` fallback. The transient X11 runner uses
 `--ipc=host` because MIT-SHM failed with private IPC on the verified host. The
 default Wayland path does not share host IPC.
 
+## Clipboard does not work on Wayland
+
+Wine 10's native Wayland driver does not implement clipboard transfer. If the
+desktop provides XWayland, start the application with `--clipboard`. This
+forces the authenticated X11/XWayland path and grants the application access
+to the host X server; do not use it for untrusted applications. The path
+requires `xauth`; the launcher makes a mode-0600 temporary authority file
+containing only the selected display's credential and removes it when the app
+exits. Check that
+`DISPLAY`, the corresponding `/tmp/.X11-unix/XN` socket, and `XAUTHORITY` are
+available. On native X11 sessions, Wine's X11 driver provides clipboard
+selections directly.
+
+## Exchange folder refuses to mount
+
+Run `scripts/setup-prefixes.sh` or `scripts/install.sh` to initialize the
+owner-only exchange directories. The launcher refuses symlinked directories,
+non-regular entries, hard links, or entries not owned by the current user.
+Keep host-to-Wine inputs in `exchange/host-to-wine/`; files saved by Windows
+apps appear in `exchange/wine-to-host/`. The two directions are separate, and
+the host-to-Wine mount is read-only.
+
+## Drag-and-drop is unavailable
+
+The exchange folder does not implement native drag-and-drop. Wine 10's
+Wayland driver lacks native DnD; its X11 driver implements Xdnd, but
+file-manager integration through XWayland has not been verified. Use the
+exchange folders for explicit file transfers.
+
 ## Wrong executable architecture
 
 Choose `--32` for a 32-bit Windows executable and `--64` for a 64-bit one. A
