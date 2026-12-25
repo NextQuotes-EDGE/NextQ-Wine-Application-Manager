@@ -1,15 +1,28 @@
 services:
   wine32-shell:
-    image: localhost/parrot-wine32:10.0-repack-6
+    image: localhost/parrot-wine32:1.1.0
     container_name: parrot-wine32-shell
     userns_mode: keep-id
     network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=1g,mode=1777
+      - /var/tmp:rw,size=128m,mode=1777
+      - /run:rw,size=16m,mode=755
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     labels:
       io.parrot-wine32.managed: "true"
+      io.parrot-wine32.version: "1.1.0"
     command:
       - sleep
       - infinity

@@ -3,6 +3,7 @@ FROM docker.io/library/debian:trixie-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1
 ARG WINE_UID=1000
 ARG WINE_GID=1000
 ARG WINE_VERSION=10.0~repack-6
+ARG PROJECT_VERSION=1.1.0
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -49,7 +50,13 @@ RUN set -eux; \
 
 LABEL org.opencontainers.image.title="parrot-wine32" \
       org.opencontainers.image.description="Rootless Debian Trixie Wine 32-bit and 64-bit runtime" \
-      io.parrot-wine32.managed="true"
+      org.opencontainers.image.version="${PROJECT_VERSION}" \
+      io.parrot-wine32.managed="true" \
+      io.parrot-wine32.version="${PROJECT_VERSION}" \
+      io.parrot-wine32.wine-version="${WINE_VERSION}" \
+      io.parrot-wine32.arch="amd64" \
+      io.parrot-wine32.uid="${WINE_UID}" \
+      io.parrot-wine32.gid="${WINE_GID}"
 
 ENV HOME=/home/wineuser \
     XDG_RUNTIME_DIR=/home/wineuser/.runtime \
