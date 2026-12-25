@@ -1,0 +1,71 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Install validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman podman-compose shellcheck
+
+      - name: Validate shell scripts
+        run: |
+          bash -n bin/parrot-wine32 scripts/*.sh scripts/lib/*.sh
+          shellcheck -x -P scripts -e SC1091 \
+            bin/parrot-wine32 scripts/*.sh scripts/lib/*.sh
+
+      - name: Validate Python and tests
+        run: |
+          python3 -m py_compile scripts/lib/*.py tests/*.py
+          python3 -m unittest discover -s tests -v
+
+      - name: Validate Compose configuration
+        run: podman compose config --quiet
+
+      - name: Validate workflow YAML
+        run: ruby -e 'require "yaml"; ARGV.each { |path| YAML.parse_file(path) }' .github/workflows/*.yml
+
+      - name: Check patch formatting
+        env:
+          CHANGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$CHANGE_BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            base="$(git rev-parse HEAD^)"
+          fi
+          git diff --check "$base" HEAD
+
+  wine-functional:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Install rootless Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman
+
+      - name: Build and verify exact Wine package set and both architectures
+        run: ./scripts/build-image.sh

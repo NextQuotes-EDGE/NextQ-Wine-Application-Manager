@@ -1,0 +1,60 @@
+name: Generate release evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: Type GENERATE EVIDENCE to build and upload non-release artifacts
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    if: github.event.inputs.approval == 'GENERATE EVIDENCE'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Prepare source archive
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix=parrot-wine32/ HEAD \
+            > dist/parrot-wine32-source.tar.gz
+          mkdir -p "$RUNNER_TEMP/parrot-wine32-sbom-source"
+          tar -xzf dist/parrot-wine32-source.tar.gz \
+            -C "$RUNNER_TEMP/parrot-wine32-sbom-source"
+
+      - name: Generate SPDX SBOM from committed source
+        uses: anchore/sbom-action@f8bdd1d8ac5e901a77a92f111440fdb1b593736b
+        with:
+          path: ${{ runner.temp }}/parrot-wine32-sbom-source
+          format: spdx-json
+          output-file: dist/parrot-wine32.spdx.json
+          upload-artifact: false
+
+      - name: Create artifact checksums
+        run: |
+          cd dist
+          sha256sum parrot-wine32-source.tar.gz parrot-wine32.spdx.json \
+            > SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-path: dist/*
+
+      - name: Upload review artifacts (no GitHub release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: parrot-wine32-release-evidence
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
