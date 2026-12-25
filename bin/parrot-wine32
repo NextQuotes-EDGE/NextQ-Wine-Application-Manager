@@ -3,19 +3,36 @@ set -euo pipefail
 
 data_root="${XDG_DATA_HOME:-$HOME/.local/share}/parrot-wine32"
 apps_root="$data_root/apps"
-image="localhost/parrot-wine32:10.0-repack-6"
+exchange_root="$data_root/exchange"
+image="${PARROT_WINE32_IMAGE:-localhost/parrot-wine32:1.1.0}"
+project_version=1.1.0
+wine_version=10.0~repack-6
+project_arch=amd64
 host_uid="$(id -u)"
 host_gid="$(id -g)"
 arch=win64
 prefix=prefix64
 force_x11=0
+exchange_enabled=1
 smoke_test=0
+xauthority_tmpdir=
+launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -f "$launcher_dir/../scripts/lib/exchange.sh" ]]; then
+    source "$launcher_dir/../scripts/lib/exchange.sh"
+elif [[ -f "$HOME/.local/lib/parrot-wine32/exchange.sh" ]]; then
+    source "$HOME/.local/lib/parrot-wine32/exchange.sh"
+else
+    printf 'Missing exchange validation helper; reinstall parrot-wine32.\n' >&2
+    exit 1
+fi
 
 usage() {
-    printf 'Usage: %s [--32|--64] [--x11] APP.exe [args...]\n' "${0##*/}" >&2
-    printf '       %s [--32|--64] [--x11] --smoke-test\n' "${0##*/}" >&2
+    printf 'Usage: %s [--32|--64] [--x11|--clipboard] [--no-exchange] APP.exe [args...]\n' "${0##*/}" >&2
+    printf '       %s [--32|--64] [--x11|--clipboard] [--no-exchange] --smoke-test\n' "${0##*/}" >&2
     printf 'Applications must be inside %s\n' "$apps_root" >&2
     printf 'Networking is disabled. Wayland is preferred; X11 uses host IPC for MIT-SHM.\n' >&2
+    printf 'The exchange mount is enabled by default; --no-exchange disables it.\n' >&2
+    printf '%s\n' '--clipboard forces the X11/XWayland path for Wine clipboard sharing.' >&2
 }
 
 while (($#)); do
@@ -36,6 +53,14 @@ while (($#)); do
             ;;
         --x11)
             force_x11=1
+            shift
+            ;;
+        --clipboard)
+            force_x11=1
+            shift
+            ;;
+        --no-exchange)
+            exchange_enabled=0
             shift
             ;;
         --smoke-test)
@@ -66,23 +91,76 @@ if [[ "$(podman info --format '{{.Host.Security.Rootless}}')" != true ]]; then
     exit 1
 fi
 
+runtime_cgroups="$(podman info --format '{{.Host.CgroupsVersion}}|{{range .Host.CgroupControllers}}{{.}},{{end}}')"
+IFS='|' read -r cgroups_version cgroup_controllers <<<"$runtime_cgroups"
+if [[ "$cgroups_version" != v2 ]]; then
+    printf 'Resource limits require rootless cgroups v2; detected: %s\n' \
+        "${cgroups_version:-unknown}" >&2
+    exit 1
+fi
+for controller in cpu memory pids; do
+    case ",$cgroup_controllers" in
+        *,"$controller",*) ;;
+        *)
+            printf 'Required cgroup controller is unavailable: %s\n' "$controller" >&2
+            exit 1
+            ;;
+    esac
+done
+
+memory_limit="${PARROT_WINE32_MEMORY:-4g}"
+cpu_limit="${PARROT_WINE32_CPUS:-2}"
+pids_limit="${PARROT_WINE32_PIDS:-512}"
+nofile_limit="${PARROT_WINE32_NOFILE:-4096}"
+if [[ ! "$memory_limit" =~ ^[1-9][0-9]{0,3}[kKmMgG]$ ]]; then
+    printf 'Invalid PARROT_WINE32_MEMORY value: %s\n' "$memory_limit" >&2
+    exit 2
+fi
+if [[ ! "$cpu_limit" =~ ^[1-9][0-9]?$ ]] || ((cpu_limit > 64)); then
+    printf 'PARROT_WINE32_CPUS must be an integer from 1 to 64.\n' >&2
+    exit 2
+fi
+if [[ ! "$pids_limit" =~ ^(0|[1-9][0-9]{0,4})$ ]] || ((pids_limit < 16 || pids_limit > 65536)); then
+    printf 'PARROT_WINE32_PIDS must be an integer from 16 to 65536.\n' >&2
+    exit 2
+fi
+if [[ ! "$nofile_limit" =~ ^(0|[1-9][0-9]{0,4})$ ]] || ((nofile_limit < 1024 || nofile_limit > 65536)); then
+    printf 'PARROT_WINE32_NOFILE must be an integer from 1024 to 65536.\n' >&2
+    exit 2
+fi
+
 if ! podman image exists "$image"; then
     printf 'Image is missing; run scripts/install.sh first: %s\n' "$image" >&2
     exit 1
 fi
 
-image_user="$(podman image inspect --format '{{.Config.User}}' "$image")"
-if [[ "$image_user" != "$host_uid:$host_gid" ]]; then
-    printf 'Image user %s does not match this user (%s:%s); rebuild with scripts/build-image.sh.\n' \
-        "$image_user" "$host_uid" "$host_gid" >&2
+image_identity="$(podman image inspect --format \
+    '{{.Architecture}}|{{.Config.User}}|{{index .Config.Labels "io.parrot-wine32.managed"}}|{{index .Config.Labels "io.parrot-wine32.version"}}|{{index .Config.Labels "io.parrot-wine32.wine-version"}}|{{index .Config.Labels "io.parrot-wine32.arch"}}|{{index .Config.Labels "io.parrot-wine32.uid"}}|{{index .Config.Labels "io.parrot-wine32.gid"}}' \
+    "$image")"
+IFS='|' read -r image_arch image_user image_managed image_version \
+    image_wine_version image_project_arch image_uid image_gid <<<"$image_identity"
+if [[ "$image_arch" != amd64 || "$image_project_arch" != "$project_arch" \
+    || "$image_user" != "$host_uid:$host_gid" \
+    || "$image_managed" != true || "$image_version" != "$project_version" \
+    || "$image_wine_version" != "$wine_version" \
+    || "$image_uid" != "$host_uid" || "$image_gid" != "$host_gid" ]]; then
+    printf 'Image identity does not match parrot-wine32 v%s / Wine %s for %s:%s.\n' \
+        "$project_version" "$wine_version" "$host_uid" "$host_gid" >&2
     exit 1
 fi
 
-data_root="$(realpath -e -- "$data_root")"
+parrot_wine32_lock_data_root "$data_root" "$host_uid" "$host_gid" validate data_root
+parrot_wine32_recover_prefix_restore "$data_root" "$host_uid"
+exchange_root="$data_root/exchange"
 apps_expected="$data_root/apps"
 apps_root="$(realpath -e -- "$apps_expected")"
 if [[ "$apps_root" != "$apps_expected" ]]; then
     printf 'Refusing an apps directory that resolves outside the managed data directory.\n' >&2
+    exit 1
+fi
+if [[ "$(stat -c '%u' -- "$apps_root")" != "$host_uid" \
+    || "$(stat -c '%a' -- "$apps_root")" != 700 ]]; then
+    printf 'Apps directory must be owned by uid %s with mode 0700.\n' "$host_uid" >&2
     exit 1
 fi
 
@@ -128,11 +206,26 @@ if [[ "$prefix_root" != "$prefix_expected" || ! -f "$prefix_root/system.reg" ]];
     printf 'Run scripts/setup-container.sh to initialize both prefixes.\n' >&2
     exit 1
 fi
+if [[ "$(stat -c '%u' -- "$prefix_root")" != "$host_uid" \
+    || "$(stat -c '%a' -- "$prefix_root")" != 700 ]]; then
+    printf 'Wine prefix must be owned by uid %s with mode 0700.\n' "$host_uid" >&2
+    exit 1
+fi
+parrot_wine32_require_prefix_arch "$prefix_root/system.reg" "$arch"
+if [[ "$exchange_enabled" == 1 ]]; then
+    parrot_wine32_validate_exchange "$exchange_root" "$host_uid"
+fi
 
 podman_args=(
     run --rm --pull=never
     --label io.parrot-wine32.managed=true
     --userns=keep-id
+    --read-only
+    --read-only-tmpfs
+    --memory "$memory_limit"
+    --cpus "$cpu_limit"
+    --pids-limit "$pids_limit"
+    --ulimit "nofile=$nofile_limit:$nofile_limit"
     --network=none
     --cap-drop=all
     --security-opt=no-new-privileges
@@ -141,10 +234,17 @@ podman_args=(
     --env "WINEARCH=$arch"
     --env WINEPREFIX=/wine/prefix
     --env HOME=/home/wineuser
-    --env XDG_RUNTIME_DIR=/home/wineuser/.runtime
+    --env XDG_RUNTIME_DIR=/tmp/parrot-wine32-runtime
+    --env XDG_CACHE_HOME=/tmp/parrot-wine32-cache
     --workdir /wine/apps
     --entrypoint /bin/sh
 )
+if [[ "$exchange_enabled" == 1 ]]; then
+    podman_args+=(
+        --mount "type=bind,src=$exchange_root/host-to-wine,dst=/wine/exchange/host-to-wine,ro"
+        --mount "type=bind,src=$exchange_root/wine-to-host,dst=/wine/exchange/wine-to-host,rw"
+    )
+fi
 
 wayland_socket=
 if [[ "$force_x11" == 0 \
@@ -160,14 +260,14 @@ fi
 
 if [[ -n "$wayland_socket" && -S "$wayland_socket" ]]; then
     podman_args+=(
-        --mount "type=bind,src=$wayland_socket,dst=/home/wineuser/.runtime/wayland-0,ro"
-        --env WAYLAND_DISPLAY=wayland-0
+        --mount "type=bind,src=$wayland_socket,dst=/tmp/wayland-0,ro"
+        --env WAYLAND_DISPLAY=/tmp/wayland-0
         --env WINEDLLOVERRIDES=winewayland.drv=b
     )
 else
     display="${DISPLAY:-}"
-    authority="${XAUTHORITY:-$HOME/.Xauthority}"
-    if [[ -z "$display" || ! -r "$authority" ]]; then
+    authority_source="${XAUTHORITY:-$HOME/.Xauthority}"
+    if [[ -z "$display" || ! -r "$authority_source" ]]; then
         printf 'No usable Wayland socket or authenticated local X11 display found.\n' >&2
         exit 1
     fi
@@ -188,20 +288,50 @@ else
     fi
 
     x11_socket="/tmp/.X11-unix/X$display_number"
-    authority="$(realpath -e -- "$authority")"
     if [[ ! -S "$x11_socket" ]]; then
         printf 'X11 socket is unavailable: %s\n' "$x11_socket" >&2
         exit 1
     fi
+    if ! command -v xauth >/dev/null 2>&1; then
+        printf 'The xauth utility is required for the restricted X11 connection.\n' >&2
+        exit 1
+    fi
+
+    authority_source="$(realpath -e -- "$authority_source")"
+    xauthority_tmpdir="$(mktemp -d \
+        "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/parrot-wine32-xauth.XXXXXX")"
+    chmod 700 -- "$xauthority_tmpdir"
+    container_authority="$xauthority_tmpdir/Xauthority"
+    : > "$container_authority"
+    chmod 600 -- "$container_authority"
+    authority_entries="$(xauth -f "$authority_source" nlist "$DISPLAY")"
+    if [[ -z "$authority_entries" ]]; then
+        printf 'No Xauthority entry is available for display %s.\n' "$DISPLAY" >&2
+        exit 1
+    fi
+    if ! printf '%s\n' "$authority_entries" \
+        | sed 's/^..../ffff/' \
+        | xauth -f "$container_authority" nmerge -; then
+        printf 'Could not prepare the restricted Xauthority entry.\n' >&2
+        exit 1
+    fi
+    trap 'rm -f -- "$container_authority"; rmdir -- "$xauthority_tmpdir"' EXIT
 
     printf 'Using X11: this transient application container shares host IPC for MIT-SHM.\n' >&2
     podman_args+=(
         --ipc=host
         --mount "type=bind,src=$x11_socket,dst=$x11_socket,ro"
-        --mount "type=bind,src=$authority,dst=/run/wine/xauthority,ro"
+        --mount "type=bind,src=$container_authority,dst=/tmp/xauthority,ro"
         --env "DISPLAY=$DISPLAY"
-        --env XAUTHORITY=/run/wine/xauthority
+        --env XAUTHORITY=/tmp/xauthority
     )
 fi
 
-exec podman "${podman_args[@]}" "$image" -ec 'exec wine "$@"' sh "$container_app" "${app_args[@]}"
+app_status=0
+podman "${podman_args[@]}" "$image" -ec \
+    'mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$XDG_CACHE_HOME"; set +e; wine "$@"; app_status=$?; wineserver -w; server_status=$?; if [ "$server_status" -ne 0 ]; then exit "$server_status"; fi; exit "$app_status"' \
+    sh "$container_app" "${app_args[@]}" || app_status=$?
+if [[ "$exchange_enabled" == 1 ]]; then
+    parrot_wine32_validate_exchange "$exchange_root" "$host_uid"
+fi
+exit "$app_status"

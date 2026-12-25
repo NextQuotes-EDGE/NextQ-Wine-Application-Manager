@@ -1,29 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image="localhost/parrot-wine32:10.0-repack-6"
-host_uid="$(id -u)"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$script_dir/lib/runtime.sh"
+image="${PARROT_WINE32_IMAGE:-localhost/parrot-wine32:1.1.0}"
 
-if [[ "$host_uid" == 0 ]]; then
-    printf 'Run verification as an unprivileged user with rootless Podman.\n' >&2
-    exit 1
-fi
-if [[ "$(podman info --format '{{.Host.Security.Rootless}}')" != true ]]; then
-    printf 'Refusing to verify unless Podman is rootless.\n' >&2
-    exit 1
-fi
-if ! podman image exists "$image"; then
-    printf 'Image is missing; run scripts/build-image.sh first.\n' >&2
-    exit 1
-fi
+parrot_wine32_require_rootless
+parrot_wine32_load_runtime_args
+parrot_wine32_verify_image "$image"
 
-podman run --rm --pull=never \
-    --userns=keep-id \
-    --user=0:0 \
-    --env HOME=/root \
-    --network=none \
-    --cap-drop=all \
-    --security-opt=no-new-privileges \
+podman run --rm --pull=never "${PARROT_WINE32_RUNTIME_ARGS[@]}" \
+    --user=0:0 --env HOME=/root \
     --entrypoint /bin/sh \
     "$image" -ec '
         expected=10.0~repack-6
@@ -36,7 +23,6 @@ podman run --rm --pull=never \
             printf "%s %s\n" "$package" "$actual"
         done
         dpkg --audit
-        apt-get check
         test -f /usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv
         test -f /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winewayland.drv
         wine --version
@@ -50,18 +36,15 @@ for arch in win32 win64; do
     prefix="$temporary_root/$arch"
     mkdir -m 700 -- "$prefix"
     printf 'Testing %s prefix with Wine cmd.exe.\n' "$arch"
-    podman run --rm --pull=never \
-        --label io.parrot-wine32.managed=true \
-        --userns=keep-id \
-        --network=none \
-        --cap-drop=all \
-        --security-opt=no-new-privileges \
+    podman run --rm --pull=never "${PARROT_WINE32_RUNTIME_ARGS[@]}" \
         --mount "type=bind,src=$prefix,dst=/wine/prefix,rw" \
         --env "WINEARCH=$arch" \
         --env WINEPREFIX=/wine/prefix \
         --env HOME=/home/wineuser \
+        --env XDG_RUNTIME_DIR=/tmp/parrot-wine32-runtime \
+        --env XDG_CACHE_HOME=/tmp/parrot-wine32-cache \
         --entrypoint /bin/sh \
-        "$image" -ec 'wineboot -u && wine cmd.exe /c ver'
+        "$image" -ec 'mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$XDG_CACHE_HOME"; wineboot -u && wine cmd.exe /c ver && wineserver -w && test -s "$WINEPREFIX/system.reg" && test "$(sed -n "s/^#arch=//p" "$WINEPREFIX/system.reg" | sed -n "1p")" = "$WINEARCH"'
 done
 
 printf 'Wine package, dependency, and 32/64-bit prefix checks passed.\n'

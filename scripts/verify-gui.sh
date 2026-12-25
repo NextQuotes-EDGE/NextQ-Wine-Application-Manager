@@ -7,12 +7,12 @@ options=()
 
 while (($#)); do
     case "$1" in
-        --32|--64|--x11)
+        --32|--64|--x11|--clipboard)
             options+=("$1")
             shift
             ;;
         -h|--help)
-            printf 'Usage: %s [--32|--64] [--x11]\n' "${0##*/}" >&2
+            printf 'Usage: %s [--32|--64] [--x11|--clipboard]\n' "${0##*/}" >&2
             printf 'Opens Wine Notepad; close the window to finish the test.\n' >&2
             exit 0
             ;;
