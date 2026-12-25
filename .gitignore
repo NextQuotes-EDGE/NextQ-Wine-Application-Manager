@@ -13,3 +13,4 @@ prefix64/
 *.tar.gz
 *.tar.zst
 __pycache__/
+project-logs/
