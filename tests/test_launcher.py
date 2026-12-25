@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+import fcntl
 import os
 import pathlib
+import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -20,10 +23,32 @@ class LauncherBaselineTests(unittest.TestCase):
         self.data_root = self.root / "data" / "parrot-wine32"
         self.apps = self.data_root / "apps"
         self.apps.mkdir(parents=True)
+        self.data_root.chmod(0o700)
+        self.apps.chmod(0o700)
+        (self.data_root / ".parrot-wine32-owner").write_text(
+            f"parrot-wine32\nversion=1.1.0\nuid={os.getuid()}\ngid={os.getgid()}\n",
+            encoding="utf-8",
+        )
+        (self.data_root / ".parrot-wine32-owner").chmod(0o600)
+        (self.data_root / ".lock").touch(mode=0o600)
+        (self.data_root / ".lock").chmod(0o600)
         for prefix_name in ("prefix32", "prefix64"):
             prefix = self.data_root / prefix_name
             prefix.mkdir()
-            (prefix / "system.reg").write_text("test prefix\n", encoding="utf-8")
+            prefix.chmod(0o700)
+            architecture = "win32" if prefix_name == "prefix32" else "win64"
+            (prefix / "system.reg").write_text(
+                f"WINE REGISTRY Version 2\n#arch={architecture}\n",
+                encoding="utf-8",
+            )
+        self.exchange = self.data_root / "exchange"
+        for directory in (
+            self.exchange,
+            self.exchange / "host-to-wine",
+            self.exchange / "wine-to-host",
+        ):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            directory.chmod(0o700)
 
         self.app = self.apps / "demo app.exe"
         self.app.write_bytes(b"fixture")
@@ -38,7 +63,17 @@ class LauncherBaselineTests(unittest.TestCase):
 set -eu
 case "$1" in
     info)
-        printf '%s\\n' "${MOCK_ROOTLESS:-true}"
+        case "${3:-}" in
+            *Security.Rootless*)
+                printf '%s\\n' "${MOCK_ROOTLESS:-true}"
+                ;;
+            *CgroupsVersion*)
+                printf '%s\\n' "${MOCK_CGROUPS:-v2|cpu,memory,pids,}"
+                ;;
+            *)
+                exit 89
+                ;;
+        esac
         ;;
     image)
         case "$2" in
@@ -46,7 +81,15 @@ case "$1" in
                 test "${MOCK_IMAGE_PRESENT:-true}" = true
                 ;;
             inspect)
-                printf '%s\\n' "${MOCK_IMAGE_USER:-}"
+                printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' \\
+                    "${MOCK_IMAGE_ARCH:-amd64}" \\
+                    "${MOCK_IMAGE_USER:-}" \\
+                    "${MOCK_MANAGED:-true}" \\
+                    "${MOCK_VERSION:-1.1.0}" \\
+                    "${MOCK_WINE_VERSION:-10.0~repack-6}" \\
+                    "${MOCK_PROJECT_ARCH:-amd64}" \\
+                    "${MOCK_UID:-$(id -u)}" \\
+                    "${MOCK_GID:-$(id -g)}"
                 ;;
             *)
                 exit 90
@@ -55,6 +98,15 @@ case "$1" in
         ;;
     run)
         printf '%s\\0' "$@" > "$PODMAN_ARGS_FILE"
+        for argument do
+            case "$argument" in
+                *dst=/tmp/xauthority,ro)
+                    source=${argument#*src=}
+                    source=${source%%,*}
+                    cp -- "$source" "$XAUTH_CAPTURE_FILE"
+                    ;;
+            esac
+        done
         exit "${MOCK_RUN_STATUS:-0}"
         ;;
     *)
@@ -83,6 +135,7 @@ esac
                 "WAYLAND_DISPLAY": "wayland-test",
                 "PATH": f"{self.fake_bin}{os.pathsep}{os.environ['PATH']}",
                 "PODMAN_ARGS_FILE": str(self.args_file),
+                "XAUTH_CAPTURE_FILE": str(self.root / "xauth-capture"),
                 "MOCK_IMAGE_USER": f"{os.getuid()}:{os.getgid()}",
             }
         )
@@ -126,7 +179,25 @@ esac
         args = self.recorded_podman_args()
         self.assertIn("--network=none", args)
         self.assertIn("--cap-drop=all", args)
-        self.assertIn("--mount", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("--read-only-tmpfs", args)
+        self.assertIn("4g", args)
+        self.assertIn("2", args)
+        self.assertIn("512", args)
+        self.assertIn("nofile=4096:4096", args)
+        self.assertIn("type=bind,src=", "\n".join(args))
+        self.assertIn("XDG_RUNTIME_DIR=/tmp/parrot-wine32-runtime", args)
+        self.assertIn("XDG_CACHE_HOME=/tmp/parrot-wine32-cache", args)
+        self.assertTrue(any("wineserver -w" in argument for argument in args))
+        self.assertIn(
+            f"type=bind,src={self.exchange}/host-to-wine,dst=/wine/exchange/host-to-wine,ro",
+            args,
+        )
+        self.assertIn(
+            f"type=bind,src={self.exchange}/wine-to-host,dst=/wine/exchange/wine-to-host,rw",
+            args,
+        )
+        self.assertNotIn("TMPDIR=/tmp", args)
         self.assertEqual(args[-5:], [
             "sh",
             "/wine/apps/demo app.exe",
@@ -135,6 +206,85 @@ esac
             "; touch should-not-run",
         ])
         self.assertIn("WINEARCH=win32", args)
+
+    def test_no_exchange_disables_both_exchange_mounts(self):
+        result = self.run_launcher("--no-exchange", "demo app.exe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertFalse(any("/wine/exchange/" in argument for argument in args))
+
+    def test_clipboard_option_selects_x11_backend(self):
+        x11_directory = pathlib.Path("/tmp/.X11-unix")
+        sockets = sorted(
+            path for path in x11_directory.glob("X*")
+            if path.name[1:].isdigit() and stat.S_ISSOCK(path.stat().st_mode)
+        ) if x11_directory.is_dir() else []
+        if not sockets:
+            self.skipTest("no local X11/XWayland socket is available")
+        if not shutil.which("xauth"):
+            self.skipTest("xauth is not installed")
+        display_number = sockets[0].name[1:]
+        authority = self.root / "xauthority"
+        subprocess.run(
+            [
+                "xauth",
+                "-f",
+                str(authority),
+                "add",
+                f":{display_number}",
+                ".",
+                "0123456789abcdef0123456789abcdef",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = self.run_launcher(
+            "--clipboard",
+            "demo app.exe",
+            DISPLAY=f":{display_number}",
+            XAUTHORITY=str(authority),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertIn("--ipc=host", args)
+        self.assertIn(f"type=bind,src={sockets[0]},dst={sockets[0]},ro", args)
+        self.assertIn("XAUTHORITY=/tmp/xauthority", args)
+        auth_mount = next(argument for argument in args if "dst=/tmp/xauthority" in argument)
+        self.assertIn("parrot-wine32-xauth.", auth_mount)
+        auth_source = auth_mount.split("src=", 1)[1].split(",", 1)[0]
+        self.assertFalse(pathlib.Path(auth_source).exists())
+        auth_listing = subprocess.check_output(
+            ["xauth", "-f", str(self.root / "xauth-capture"), "nlist"],
+            text=True,
+        )
+        self.assertTrue(auth_listing)
+        self.assertEqual(auth_listing.split()[0], "ffff")
+        self.assertFalse(any("wayland" in argument.lower() for argument in args))
+
+    def test_rejects_symlink_in_exchange(self):
+        link = self.exchange / "host-to-wine" / "outside-link"
+        link.symlink_to(self.outside_app)
+        result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_hardlinked_exchange_file(self):
+        hardlink = self.exchange / "wine-to-host" / "outside-link"
+        os.link(self.outside_app, hardlink)
+        result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hard link", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_special_file_in_exchange(self):
+        fifo = self.exchange / "wine-to-host" / "unexpected-fifo"
+        os.mkfifo(fifo)
+        result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("special file", result.stderr)
+        self.assertFalse(self.args_file.exists())
 
     def test_rejects_application_outside_apps_directory(self):
         result = self.run_launcher(str(self.outside_app))
@@ -156,11 +306,81 @@ esac
         self.assertIn("Refusing to run outside rootless Podman", result.stderr)
         self.assertFalse(self.args_file.exists())
 
+    def test_rejects_unmanaged_image_identity(self):
+        result = self.run_launcher("demo app.exe", MOCK_MANAGED="false")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Image identity does not match", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_missing_cgroup_controller(self):
+        result = self.run_launcher(
+            "demo app.exe",
+            MOCK_CGROUPS="v2|cpu,pids,",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Required cgroup controller is unavailable: memory", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_invalid_resource_override(self):
+        result = self.run_launcher("demo app.exe", PARROT_WINE32_PIDS="many")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PARROT_WINE32_PIDS", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_octal_looking_resource_override(self):
+        result = self.run_launcher("demo app.exe", PARROT_WINE32_PIDS="00020")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PARROT_WINE32_PIDS", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_applies_valid_resource_overrides(self):
+        result = self.run_launcher(
+            "demo app.exe",
+            PARROT_WINE32_MEMORY="2g",
+            PARROT_WINE32_CPUS="1",
+            PARROT_WINE32_PIDS="256",
+            PARROT_WINE32_NOFILE="2048",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertIn("2g", args)
+        self.assertIn("1", args)
+        self.assertIn("256", args)
+        self.assertIn("nofile=2048:2048", args)
+
     def test_rejects_missing_prefix(self):
         (self.data_root / "prefix64" / "system.reg").unlink()
         result = self.run_launcher("demo app.exe")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("prefix is missing", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_prefix_architecture_mismatch(self):
+        (self.data_root / "prefix64" / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n#arch=win32\n",
+            encoding="utf-8",
+        )
+        result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("architecture mismatch", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_project_marker_mismatch(self):
+        (self.data_root / ".parrot-wine32-owner").write_text(
+            "parrot-wine32\nversion=wrong\n",
+            encoding="utf-8",
+        )
+        result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ownership marker does not match", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_rejects_concurrent_project_operation(self):
+        with (self.data_root / ".lock").open("a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.run_launcher("demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Another parrot-wine32 operation", result.stderr)
         self.assertFalse(self.args_file.exists())
 
 
