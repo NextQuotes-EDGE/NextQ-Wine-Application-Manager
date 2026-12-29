@@ -12,6 +12,25 @@
 
 The installer leaves host APT sources and host Wine packages unchanged.
 
+## Build the desktop application
+
+The optional Tauri desktop application is developed separately under
+`desktop/nextq-wine`. In addition to Node.js 24+ and Rust/Cargo, native Linux
+builds need GTK, WebKitGTK, GLib/GObject, and librsvg development files. On
+Debian/Parrot, install the prerequisites explicitly:
+
+```bash
+sudo apt install build-essential libssl-dev libxdo-dev \
+  libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+```
+
+`gobject-2.0.pc` is provided by `libglib2.0-dev`; it is normally discovered
+through pkg-config's system search path. Setting `PKG_CONFIG_PATH` is only
+needed when using a non-standard prefix or sysroot. See
+[`../desktop/nextq-wine/README.md`](../desktop/nextq-wine/README.md) for
+desktop build and test commands. Installing these development libraries does
+not install host Wine or change APT sources.
+
 ## Build and initialize
 
 From the unpacked project directory:

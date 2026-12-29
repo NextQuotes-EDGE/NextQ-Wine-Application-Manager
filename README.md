@@ -5,12 +5,23 @@ amd64 Parrot/Debian host. Wine is installed only in a Debian 13 (Trixie)
 container; this project does not add host APT repositories or install Wine on
 the host.
 
-This repository provides the runtime foundation for NextQ Wine and an early
-Tauri/React desktop foundation. The desktop app currently has a compact-first
-dashboard, persisted Compact/Comfortable/Spacious density settings, and
-read-only local runtime identity discovery. Application installation,
-catalogue browsing, and per-application prefix management are not implemented
-yet.
+This repository provides the runtime foundation for NextQ Wine and a desktop
+application manager in active implementation. The desktop app has a
+compact-first interface, persisted Compact/Comfortable/Spacious density
+settings, read-only runtime identity discovery, a versioned SQLite registry,
+read-only discovery of applications in the fixed prefixes and managed apps
+directory, explicit-approval launch through `parrot-wine32`, and an additive
+EXE/MSI installation workflow that creates and targets a dedicated managed
+prefix. Installers are hashed, privately staged, run with networking and
+exchange mounts disabled, and require an explicit review/confirmation. The
+workflow keeps recovery-required states when an install is interrupted or
+fails, and verifies successful installs by rescanning the target managed
+prefix for newly discovered executable evidence; it does not claim publisher
+authenticity. App launches and Wine uninstallation use persisted operation
+records with exact-container graceful stopping. Per-app network and clipboard
+access default to denied, while display access is allowed for GUI apps;
+clipboard uses the broader X11/XWayland path and requires display access. The
+product direction is a compact Control Center, not an application store.
 
 The image pins the Debian amd64 base digest, Debian's signed package snapshot
 from `20261218T000000Z`, and Wine `10.0~repack-6`. The package set includes
@@ -116,8 +127,12 @@ The Tauri 2 + React 19 app lives in [`desktop/nextq-wine`](desktop/nextq-wine).
 It defaults to Compact density and offers Comfortable and Spacious modes.
 Density changes actual component typography, spacing, controls, navigation,
 and cards—without browser zoom or whole-interface CSS transforms. See the
-[desktop development guide](desktop/nextq-wine/README.md). Native Linux builds
-require GTK/WebKitGTK prerequisites; setup does not install host packages.
+[desktop development guide](desktop/nextq-wine/README.md). The app includes
+the local application registry, managed-prefix installer workflow,
+runtime-operation recovery, offline metadata catalogue, prefix backup/restore
+integration, permission controls, runtime inspection, and read-only diagnostics.
+Native Linux builds require GTK/WebKitGTK prerequisites documented in
+[installation](docs/INSTALL.md); setup does not install host packages.
 
 ## Prefix backup and restore
 

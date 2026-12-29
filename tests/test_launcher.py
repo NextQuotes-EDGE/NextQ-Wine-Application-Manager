@@ -98,8 +98,21 @@ case "$1" in
         ;;
     run)
         printf '%s\\0' "$@" > "$PODMAN_ARGS_FILE"
+        prefix_source=
+        prefix_arch=
+        initialize_prefix=false
         for argument do
             case "$argument" in
+                type=bind,src=*,dst=/wine/prefix,rw)
+                    prefix_source=${argument#type=bind,src=}
+                    prefix_source=${prefix_source%,dst=/wine/prefix,rw}
+                    ;;
+                WINEARCH=win32|WINEARCH=win64)
+                    prefix_arch=${argument#WINEARCH=}
+                    ;;
+                *wineboot*)
+                    initialize_prefix=true
+                    ;;
                 *dst=/tmp/xauthority,ro)
                     source=${argument#*src=}
                     source=${source%%,*}
@@ -107,6 +120,10 @@ case "$1" in
                     ;;
             esac
         done
+        if [ "$initialize_prefix" = true ] && [ -n "$prefix_source" ]; then
+            printf 'WINE REGISTRY Version 2\\n#arch=%s\\n' "$prefix_arch" \\
+                    > "$prefix_source/system.reg"
+        fi
         exit "${MOCK_RUN_STATUS:-0}"
         ;;
     *)
@@ -212,6 +229,23 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self.recorded_podman_args()
         self.assertFalse(any("/wine/exchange/" in argument for argument in args))
+
+    def test_network_grant_is_explicit_and_display_can_be_disabled(self):
+        result = self.run_launcher(
+            "--allow-network",
+            "--no-display",
+            "demo app.exe",
+            DISPLAY="",
+            XAUTHORITY="/nonexistent",
+            XDG_SESSION_TYPE="",
+            WAYLAND_DISPLAY="",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertIn("--network=default", args)
+        self.assertFalse(any(argument.startswith("DISPLAY=") for argument in args))
+        self.assertFalse(any(argument.startswith("WAYLAND_DISPLAY=") for argument in args))
+        self.assertNotIn("--ipc=host", args)
 
     def test_clipboard_option_selects_x11_backend(self):
         x11_directory = pathlib.Path("/tmp/.X11-unix")
@@ -363,6 +397,122 @@ esac
         result = self.run_launcher("demo app.exe")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("architecture mismatch", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_creates_an_isolated_managed_prefix_without_touching_shared_prefixes(self):
+        prefix_id = "12345678-1234-4234-8234-123456789abc"
+        before32 = (self.data_root / "prefix32" / "system.reg").read_bytes()
+        before64 = (self.data_root / "prefix64" / "system.reg").read_bytes()
+        result = self.run_launcher(
+            "--create-managed-prefix",
+            prefix_id,
+            "--operation-id",
+            prefix_id,
+            "--32",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        managed = self.data_root / "managed-prefixes" / prefix_id
+        self.assertEqual(
+            (managed / "system.reg").read_text(encoding="utf-8"),
+            "WINE REGISTRY Version 2\n#arch=win32\n",
+        )
+        self.assertEqual((self.data_root / "prefix32" / "system.reg").read_bytes(), before32)
+        self.assertEqual((self.data_root / "prefix64" / "system.reg").read_bytes(), before64)
+        args = self.recorded_podman_args()
+        self.assertIn("--network=none", args)
+        self.assertIn("--cap-drop=all", args)
+        self.assertIn("--security-opt=no-new-privileges", args)
+        self.assertIn("WINEARCH=win32", args)
+        self.assertIn(
+            f"type=bind,src={managed},dst=/wine/prefix,rw",
+            args,
+        )
+        self.assertIn("--cidfile", args)
+        self.assertIn(f"io.nextq.operation={prefix_id}", args)
+
+    def test_managed_msi_uses_only_selected_prefix_and_network_disabled(self):
+        prefix_id = "12345678-1234-4234-8234-123456789abc"
+        operation_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        managed = self.data_root / "managed-prefixes" / prefix_id
+        managed.parent.mkdir(mode=0o700)
+        managed.parent.chmod(0o700)
+        managed.mkdir(parents=True)
+        managed.chmod(0o700)
+        (managed / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n#arch=win64\n",
+            encoding="utf-8",
+        )
+        staged = self.apps / ".installers" / operation_id / "installer.msi"
+        staged.parent.mkdir(parents=True)
+        staged.parent.chmod(0o700)
+        staged.parent.parent.chmod(0o700)
+        staged.write_bytes(b"fixture")
+        staged.chmod(0o600)
+        result = self.run_launcher(
+            "--managed-prefix",
+            prefix_id,
+            "--operation-id",
+            operation_id,
+            "--install-msi",
+            str(staged),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertIn("--network=none", args)
+        self.assertIn("--cap-drop=all", args)
+        self.assertIn(
+            f"type=bind,src={managed},dst=/wine/prefix,rw",
+            args,
+        )
+        self.assertIn(
+            f"type=bind,src={self.apps},dst=/wine/apps,ro",
+            args,
+        )
+        self.assertFalse(any("/wine/exchange/" in argument for argument in args))
+        command = next(argument for argument in args if "wine msiexec /i" in argument)
+        self.assertIn("wine msiexec /i", command)
+        self.assertIn("--cidfile", args)
+        self.assertIn(f"io.nextq.operation={operation_id}", args)
+
+    def test_installer_requires_private_operation_staging_and_matching_type(self):
+        prefix_id = "12345678-1234-4234-8234-123456789abc"
+        operation_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        managed = self.data_root / "managed-prefixes" / prefix_id
+        managed.parent.mkdir(mode=0o700)
+        managed.parent.chmod(0o700)
+        managed.mkdir(mode=0o700)
+        (managed / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n#arch=win64\n",
+            encoding="utf-8",
+        )
+        outside_staging = self.apps / "not-staged.msi"
+        outside_staging.write_bytes(b"fixture")
+        result = self.run_launcher(
+            "--managed-prefix",
+            prefix_id,
+            "--operation-id",
+            operation_id,
+            "--install-msi",
+            str(outside_staging),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private operation staging directory", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+        result = self.run_launcher(
+            "--operation-id",
+            operation_id,
+            "demo app.exe",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_podman_args()
+        self.assertIn("--cidfile", args)
+        self.assertIn(f"io.nextq.operation={operation_id}", args)
+
+    def test_rejects_managed_prefix_traversal_and_non_uuid_ids(self):
+        result = self.run_launcher("--managed-prefix", "../prefix64", "demo app.exe")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be a UUID", result.stderr)
         self.assertFalse(self.args_file.exists())
 
     def test_rejects_project_marker_mismatch(self):

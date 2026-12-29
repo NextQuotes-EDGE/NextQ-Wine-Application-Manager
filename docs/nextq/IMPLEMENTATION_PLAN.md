@@ -1,6 +1,9 @@
 # NextQ Wine Implementation Plan
 
-**Status:** phase sequence; initial Phase 1 foundation is implemented locally.
+**Status:** Phases 1-3 foundations are implemented in the worktree, including
+managed-prefix lifecycle and per-app permission controls. No real installer
+or end-to-end desktop runtime operation has been exercised; later product
+phases remain open.
 
 ## Phase 0 — Runtime assessment
 
@@ -19,32 +22,32 @@ tests.
 **Scope:** Tauri 2 shell, React 19/TypeScript UI, Rust service, compact density
 setting and read-only runtime status. Initial discovery uses fixed-argument,
 read-only Podman inspection and reports only the evidence it actually
-verifies. SQLite migrations and application permission persistence remain
-future work.
+verifies. SQLite migrations and persistent permission profiles are now
+implemented.
 
 **Delivered areas:** `desktop/nextq-wine/src/`, `src-tauri/`, UI
 density/settings, the typed read-only runtime-status command and adapter
-discovery tests. The desktop app is currently a subproject in this repository;
-it does not change the Wine runtime. Database migrations, persisted
-application permissions and the registry remain future work.
+discovery tests. The desktop app is currently a subproject in this repository; its native
+commands use the existing Wine runtime through the controlled launcher.
 
 - Security review: Tauri capability allowlist, webview CSP, no shell API,
 canonical storage root and no mutation during discovery.
-- Tests: frontend unit tests, Rust adapter unit tests and an opt-in read-only
-live probe of the local runtime. Database migration tests are future work.
+- Tests: frontend unit tests, Rust adapter/core unit tests, database migration
+tests and an opt-in read-only live probe of the local runtime.
 - Exit: UI opens compact by default; all three densities persist and
 re-render; discovery is read-only; runtime gaps are shown honestly.
 
 **Current result:** the local foundation is in `desktop/nextq-wine`;
-frontend typecheck, tests, production build and dependency audit pass; the
-standalone Rust tests and opt-in local read-only probe pass. Browser previews
-were checked at 1024px and 800px widths. Native Tauri packaging remains
-unverified because the host lacks WebKitGTK/Rsvg development libraries.
+frontend typecheck, tests and production build pass. Rust core/adapter tests
+and a native workspace build pass in the current environment.
 
 ## Phase 2 — Application registry and launch management
 
 **Scope:** local metadata, application registration, launch plan and
-runtime-adapter invocation through the existing launcher only.
+runtime-adapter invocation through the existing launcher only. The delivered
+workflow also persists launch/uninstall operations and per-app permission
+profiles, supports graceful exact-container stopping, and uses Wine's
+uninstaller only for the app's own ready managed prefix.
 
 - Dependency: resolve shared-prefix behavior and a versioned runtime
   capability/operation contract.
@@ -52,18 +55,25 @@ runtime-adapter invocation through the existing launcher only.
   logging and no shell interpolation.
 - Tests: valid/invalid application paths, architecture mismatch, concurrency,
   permissions, mocked launch and current-runtime regression.
-- Exit: only supported launch workflows are enabled and reported.
+- Exit: supported launch workflows are enabled and reported. Network and
+  clipboard default to denied; display defaults to allowed for GUI apps.
 
-## Phase 3 — Installer engine
+## Phase 3 — Local EXE/MSI installer foundation
 
-**Scope:** EXE/MSI/ZIP/7Z/portable inspection, staged operations, compatibility
-assessment, confirmation, execution, result registration and recovery.
+**Scope:** local EXE/MSI inspection, privately staged operations, explicit
+confirmation, execution in a dedicated managed prefix, and recovery state.
+The implemented successful-exit path rescans the selected prefix and only
+reports success when new registered executable evidence is discovered.
+Archive extraction, publisher verification and compatibility assessment
+remain future work.
 
 - Security review: archives, path traversal, executable provenance, explicit
   network grants and interrupted operations.
-- Tests: hostile names, symlinks, oversized inputs, installer classification,
-  failure/recovery and no automatic retry.
-- Exit: tested workflow never reports success before verification.
+- Tests: symlinks, oversized/changed inputs, launcher argument and prefix
+  isolation, failure/recovery state, and no automatic retry.
+- Exit: installer exit is verified against prefix discovery evidence; absent
+  or incomplete evidence requires review. Actual installer compatibility
+  still requires controlled runtime testing.
 
 ## Phase 4 — Hybrid catalogue
 

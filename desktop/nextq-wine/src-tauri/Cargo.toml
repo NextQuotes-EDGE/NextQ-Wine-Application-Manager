@@ -19,7 +19,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+libc = "0.2"
 nextq-runtime-adapter = { path = "crates/runtime-adapter" }
+nextq-manager-core = { path = "crates/manager-core" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

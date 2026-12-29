@@ -54,7 +54,9 @@ after `RUNNING` never causes an automatic installer retry.
   permissions.
 - No access to the complete host home or runtime directory.
 - Host-to-Wine inputs are read-only; Wine-to-host output remains untrusted.
-- No update, uninstall, repair or prefix replacement without a reviewed plan
+- No update, repair or prefix replacement without a reviewed plan. App uninstall
+  opens Wine's uninstaller only in that application's ready managed prefix and
+  requires a post-uninstall executable check.
   and explicit confirmation.
 - A retry after a crash requires inspection and a new user decision.
 - Preserve installer hashes and provenance metadata; do not silently replace
