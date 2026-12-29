@@ -3,8 +3,9 @@
 A Tauri 2 + React 19 desktop manager in active implementation. It provides a
 compact-first interface, persisted Compact/Comfortable/Spacious density,
 read-only local Podman/image-label discovery, a versioned SQLite registry,
-read-only discovery of installed applications in the fixed prefixes and
-managed app directory and ready managed prefixes, registration/search, review
+read-only discovery of installed applications in the fixed prefixes, managed
+app directory, and Flatpak Wine prefixes (external entries are read-only and
+cannot be launched through NextQ), registration/search, review
 of ambiguous entries, and explicit-approval launch through the
 `parrot-wine32` CLI. The Install page supports local EXE/MSI inspection,
 dedicated prefix creation, SHA-256-bound confirmation, private staging,

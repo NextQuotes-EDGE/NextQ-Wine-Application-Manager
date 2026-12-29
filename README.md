@@ -9,8 +9,9 @@ This repository provides the runtime foundation for NextQ Wine and a desktop
 application manager in active implementation. The desktop app has a
 compact-first interface, persisted Compact/Comfortable/Spacious density
 settings, read-only runtime identity discovery, a versioned SQLite registry,
-read-only discovery of applications in the fixed prefixes and managed apps
-directory, explicit-approval launch through `parrot-wine32`, and an additive
+read-only discovery of applications in the fixed prefixes, managed apps
+directory, and Flatpak Wine prefixes, explicit-approval launch through
+`parrot-wine32`, and an additive
 EXE/MSI installation workflow that creates and targets a dedicated managed
 prefix. Installers are hashed, privately staged, run with networking and
 exchange mounts disabled, and require an explicit review/confirmation. The

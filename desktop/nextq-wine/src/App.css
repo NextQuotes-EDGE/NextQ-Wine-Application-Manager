@@ -285,6 +285,9 @@ h1 { margin-top: 0.25rem; color: #202939; font-size: var(--font-page); line-heig
 }
 .application-row strong { display: block; font-size: var(--font-section); }
 .application-row p { margin-top: 0.12rem; color: #778397; font-size: var(--font-secondary); }
+.external-discovery { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #edf0f5; }
+.external-discovery h3 { margin-top: 0.18rem; color: #2d3749; font-size: var(--font-section); font-weight: 620; }
+.external-discovery .panel-description { margin-bottom: 0.65rem; }
 .application-actions { display: flex; align-items: center; gap: 0.5rem; }
 .application-permissions { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 0.9rem; color: #647084; font-size: var(--font-secondary); }
 .application-permissions label { display: inline-flex; align-items: center; gap: 0.3rem; }

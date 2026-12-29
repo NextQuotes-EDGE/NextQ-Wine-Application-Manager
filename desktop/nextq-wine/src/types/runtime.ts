@@ -70,6 +70,21 @@ export interface DiscoveryReport {
   completedAt: string;
 }
 
+export interface ExternalWineApplication {
+  id: string;
+  name: string;
+  publisher: string | null;
+  version: string | null;
+  architecture: ApplicationArchitecture;
+  prefixName: string;
+}
+
+export interface ExternalWineDiscoveryReport {
+  scannedPrefixes: number;
+  applications: ExternalWineApplication[];
+  warnings: string[];
+}
+
 export interface ManagedPrefix {
   id: string;
   relativePath: string;

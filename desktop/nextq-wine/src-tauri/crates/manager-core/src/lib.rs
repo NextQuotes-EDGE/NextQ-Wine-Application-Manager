@@ -10,7 +10,10 @@ pub use applications::{
     Application, ApplicationArchitecture, InstallationType, NewApplication,
 };
 pub use database::{ManagerDb, ManagerError};
-pub use discovery::DiscoveryReport;
+pub use discovery::{
+    DiscoveryReport, ExternalWineApplication, ExternalWineDiscoveryReport,
+    scan_flatpak_wine_applications,
+};
 pub use installations::{InstallationOperation, ManagedPrefix};
 pub use installers::{InstallerInspection, inspect_installer, verify_inspection};
 pub use runtime_operations::RuntimeOperation;

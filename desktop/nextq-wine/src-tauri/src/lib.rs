@@ -1,6 +1,7 @@
 use nextq_manager_core::{
-    Application, ApplicationArchitecture, DiscoveryReport, InstallationOperation,
-    InstallerInspection, ManagerDb, ManagedPrefix, NewApplication, RuntimeOperation,
+    Application, ApplicationArchitecture, DiscoveryReport, ExternalWineDiscoveryReport,
+    InstallationOperation, InstallerInspection, ManagerDb, ManagedPrefix, NewApplication,
+    RuntimeOperation,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -1331,6 +1332,18 @@ fn discover_applications(
 }
 
 #[tauri::command]
+fn list_external_wine_applications() -> Result<ExternalWineDiscoveryReport, String> {
+    let home = std::env::var("HOME")
+        .map_err(|_| "HOME is not set; external Wine prefixes cannot be resolved.".to_owned())?;
+    if !Path::new(&home).is_absolute() {
+        return Err("HOME must be an absolute path to scan external Wine prefixes.".to_owned());
+    }
+    let flatpak_data = PathBuf::from(home).join(".var/app/org.winehq.Wine/data");
+    nextq_manager_core::scan_flatpak_wine_applications(&flatpak_data)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn register_application(
     app: AppHandle,
     state: State<'_, ManagerState>,
@@ -1437,6 +1450,7 @@ pub fn run() {
             stop_runtime_operation,
             list_applications,
             discover_applications,
+            list_external_wine_applications,
             register_application,
             update_application,
             unregister_application,

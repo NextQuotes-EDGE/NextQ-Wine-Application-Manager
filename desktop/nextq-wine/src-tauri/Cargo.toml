@@ -1,6 +1,6 @@
 [package]
 name = "nextq-wine-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "NextQ Wine desktop application manager"
 authors = ["glordakusi"]
 edition = "2024"

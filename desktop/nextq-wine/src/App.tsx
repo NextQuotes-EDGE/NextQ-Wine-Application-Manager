@@ -9,6 +9,7 @@ import {
 import type {
   ApplicationRecord,
   DiscoveryReport,
+  ExternalWineDiscoveryReport,
   InstallationOperation,
   InstallerInspection,
   ManagedPrefix,
@@ -309,12 +310,58 @@ function DensitySettings({
   );
 }
 
+export function ExternalWineApplications({
+  report,
+}: {
+  report: ExternalWineDiscoveryReport;
+}) {
+  return (
+    <section className="external-discovery" aria-labelledby="external-applications-heading">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">OTHER WINE PREFIXES</span>
+          <h3 id="external-applications-heading">External applications</h3>
+        </div>
+        <span className="quiet-label">{report.scannedPrefixes} prefix(es) scanned</span>
+      </div>
+      <p className="panel-description">
+        These entries are read-only discoveries from Flatpak Wine. NextQ cannot launch or change their prefixes;
+        install the application into a NextQ managed prefix to use manager launch and permission controls.
+      </p>
+      {report.applications.length === 0 ? (
+        <p className="panel-description">No applications found in Flatpak Wine prefixes.</p>
+      ) : (
+        <div className="application-list">
+          {report.applications.map((application) => (
+            <article className="application-row" key={application.id}>
+              <span className="empty-icon"><Icon name="apps" size={18} /></span>
+              <div>
+                <strong>{application.name}</strong>
+                <p>
+                  {application.publisher ?? "Publisher unknown"} ·
+                  {" "}{application.version ?? "Version unknown"} ·
+                  {" "}{application.architecture}
+                </p>
+              </div>
+              <span className="quiet-label">{application.prefixName} · read-only</span>
+            </article>
+          ))}
+        </div>
+      )}
+      {report.warnings.map((warning, index) => (
+        <p className="error-text" key={`${warning}-${index}`}>{warning}</p>
+      ))}
+    </section>
+  );
+}
+
 function ApplicationLibrary({
   applications,
   operations,
   loading,
   error,
   discoveryReport,
+  externalDiscovery,
   onRefresh,
   onOperationsChanged,
 }: {
@@ -323,6 +370,7 @@ function ApplicationLibrary({
   loading: boolean;
   error: string | null;
   discoveryReport: DiscoveryReport | null;
+  externalDiscovery: ExternalWineDiscoveryReport | null;
   onRefresh: () => void;
   onOperationsChanged: () => void;
 }) {
@@ -575,6 +623,7 @@ function ApplicationLibrary({
             ))}
           </div>
         )}
+        {externalDiscovery && <ExternalWineApplications report={externalDiscovery} />}
       </section>
     </>
   );
@@ -1191,6 +1240,7 @@ function App() {
   const [applicationsError, setApplicationsError] = useState<string | null>(null);
   const [runtimeOperationsError, setRuntimeOperationsError] = useState<string | null>(null);
   const [discoveryReport, setDiscoveryReport] = useState<DiscoveryReport | null>(null);
+  const [externalDiscovery, setExternalDiscovery] = useState<ExternalWineDiscoveryReport | null>(null);
 
   useEffect(() => {
     applyDensity(density);
@@ -1220,6 +1270,7 @@ function App() {
   async function refreshApplications() {
     if (!isTauri()) {
       setApplications([]);
+      setExternalDiscovery(null);
       setApplicationsLoading(false);
       return;
     }
@@ -1237,6 +1288,13 @@ function App() {
     } catch (caught) {
       errors.push(`Could not load applications: ${caught instanceof Error ? caught.message : String(caught)}`);
     } finally {
+      try {
+        setExternalDiscovery(
+          await invoke<ExternalWineDiscoveryReport>("list_external_wine_applications"),
+        );
+      } catch (caught) {
+        errors.push(`Could not scan Flatpak Wine prefixes: ${caught instanceof Error ? caught.message : String(caught)}`);
+      }
       setApplicationsError(errors.length > 0 ? errors.join("\n") : null);
       setApplicationsLoading(false);
     }
@@ -1367,8 +1425,8 @@ function App() {
               <section className="stat-grid" aria-label="Workspace summary">
                 <article className="stat-card">
                   <div className="stat-label"><span>APPLICATIONS</span><span className="stat-icon blue"><Icon name="apps" size={16} /></span></div>
-                  <div className="stat-value">{applications.length}</div>
-                  <p>{applicationsLoading ? "Checking local library" : "Registered applications"}</p>
+                  <div className="stat-value">{applications.length + (externalDiscovery?.applications.length ?? 0)}</div>
+                  <p>{applicationsLoading ? "Checking local library" : "Managed and external discoveries"}</p>
                 </article>
                 <article className="stat-card">
                   <div className="stat-label"><span>RUNNING NOW</span><span className="stat-icon green"><Icon name="activity" size={16} /></span></div>
@@ -1416,10 +1474,27 @@ function App() {
                       View all <Icon name="chevron" size={14} />
                     </button>
                   </div>
-                  <div className="empty-state">
-                    <span className="empty-icon"><Icon name="apps" size={20} /></span>
-                    <div><strong>Your library is ready</strong><p>Register existing applications from My Applications.</p></div>
-                  </div>
+                  {applications.length === 0 && !externalDiscovery?.applications.length ? (
+                    <div className="empty-state">
+                      <span className="empty-icon"><Icon name="apps" size={20} /></span>
+                      <div><strong>Your library is ready</strong><p>Register existing applications from My Applications.</p></div>
+                    </div>
+                  ) : (
+                    <div className="application-list">
+                      {applications.slice(0, 3).map((application) => (
+                        <article className="application-row" key={application.id}>
+                          <span className="empty-icon"><Icon name="apps" size={18} /></span>
+                          <div><strong>{application.name}</strong><p>{application.architecture} · {application.discoveryState}</p></div>
+                        </article>
+                      ))}
+                      {externalDiscovery?.applications.slice(0, 3).map((application) => (
+                        <article className="application-row" key={application.id}>
+                          <span className="empty-icon"><Icon name="apps" size={18} /></span>
+                          <div><strong>{application.name}</strong><p>{application.prefixName} · external read-only discovery</p></div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
                 </section>
 
                 <section className="panel operations-panel" aria-labelledby="operations-heading">
@@ -1484,6 +1559,7 @@ function App() {
                   loading={applicationsLoading}
                   error={applicationPageError}
                   discoveryReport={discoveryReport}
+                  externalDiscovery={externalDiscovery}
                   onRefresh={() => void refreshApplications()}
                   onOperationsChanged={() => void refreshRuntimeOperations()}
                 />

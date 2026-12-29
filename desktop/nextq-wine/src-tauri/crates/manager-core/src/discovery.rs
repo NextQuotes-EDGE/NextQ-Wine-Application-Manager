@@ -28,6 +28,179 @@ pub struct DiscoveryReport {
     pub completed_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalWineApplication {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub architecture: ApplicationArchitecture,
+    pub prefix_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalWineDiscoveryReport {
+    pub scanned_prefixes: usize,
+    pub applications: Vec<ExternalWineApplication>,
+    pub warnings: Vec<String>,
+}
+
+pub fn scan_flatpak_wine_applications(
+    data_directory: &Path,
+) -> Result<ExternalWineDiscoveryReport, ManagerError> {
+    let mut report = ExternalWineDiscoveryReport {
+        scanned_prefixes: 0,
+        applications: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let metadata = match fs::symlink_metadata(data_directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => {
+            return Err(ManagerError::InvalidInput(format!(
+                "Cannot inspect the Flatpak Wine data directory: {error}"
+            )));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() || !owned_file(&metadata) {
+        return Err(ManagerError::InvalidInput(
+            "The Flatpak Wine data directory must be a current-user-owned directory, not a symlink."
+                .to_owned(),
+        ));
+    }
+    let data_root = data_directory.canonicalize().map_err(|error| {
+        ManagerError::InvalidInput(format!(
+            "Cannot resolve the Flatpak Wine data directory: {error}"
+        ))
+    })?;
+    let started = Instant::now();
+    let entries = fs::read_dir(&data_root).map_err(|error| {
+        ManagerError::InvalidInput(format!(
+            "Cannot list the Flatpak Wine data directory: {error}"
+        ))
+    })?;
+    let mut applications = BTreeMap::new();
+    for entry in entries.take(128) {
+        if started.elapsed() > SCAN_TIME_LIMIT {
+            report
+                .warnings
+                .push("External Wine discovery stopped at its time limit.".to_owned());
+            break;
+        }
+        let entry = entry.map_err(|error| {
+            ManagerError::InvalidInput(format!(
+                "Cannot inspect a Flatpak Wine data entry: {error}"
+            ))
+        })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("wine-")
+            || name.len() <= 5
+            || name.len() > 128
+            || !name[5..]
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        {
+            continue;
+        }
+        let prefix_path = entry.path();
+        let metadata = match fs::symlink_metadata(&prefix_path) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => metadata,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                report
+                    .warnings
+                    .push(format!("Could not inspect external prefix {name}; it was skipped."));
+                continue;
+            }
+        };
+        if !owned_file(&metadata) {
+            report.warnings.push(format!(
+                "External prefix {name} is not owned by the current user; it was skipped."
+            ));
+            continue;
+        }
+        let prefix_root = match prefix_path.canonicalize() {
+            Ok(path) if path.starts_with(&data_root) => path,
+            _ => {
+                report.warnings.push(format!(
+                    "External prefix {name} resolves outside Flatpak Wine data; it was skipped."
+                ));
+                continue;
+            }
+        };
+        let system_registry = match read_registry(&prefix_root.join("system.reg")) {
+            Ok(registry) => registry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                report.warnings.push(format!(
+                    "External prefix {name}/system.reg could not be read."
+                ));
+                continue;
+            }
+        };
+        let Some(architecture) = registry_architecture(&system_registry) else {
+            report.warnings.push(format!(
+                "External prefix {name} has no supported Wine architecture marker."
+            ));
+            continue;
+        };
+        report.scanned_prefixes += 1;
+
+        for registry_name in ["system.reg", "user.reg", "userdef.reg"] {
+            if started.elapsed() > SCAN_TIME_LIMIT {
+                report
+                    .warnings
+                    .push("External Wine discovery stopped at its time limit.".to_owned());
+                break;
+            }
+            let registry = if registry_name == "system.reg" {
+                system_registry.clone()
+            } else {
+                match read_registry(&prefix_root.join(registry_name)) {
+                    Ok(registry) => registry,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        report.warnings.push(format!(
+                            "External prefix {name}/{registry_name} could not be read."
+                        ));
+                        continue;
+                    }
+                }
+            };
+            let parsed = parse_uninstall_registry(
+                &prefix_root,
+                &prefix_root,
+                &name,
+                architecture,
+                &registry,
+                started,
+            );
+            if !parsed.complete {
+                report.warnings.push(format!(
+                    "External prefix {name}/{registry_name} reached a discovery bound."
+                ));
+            }
+            for candidate in parsed.candidates {
+                applications
+                    .entry(candidate.identity_key.clone())
+                    .or_insert_with(|| ExternalWineApplication {
+                        id: candidate.identity_key,
+                        name: candidate.name,
+                        publisher: candidate.publisher,
+                        version: candidate.version,
+                        architecture: candidate.architecture,
+                        prefix_name: name.clone(),
+                    });
+            }
+        }
+    }
+    report.applications = applications.into_values().collect();
+    Ok(report)
+}
+
 fn read_registry(path: &Path) -> std::io::Result<String> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -1170,6 +1343,49 @@ mod tests {
              \"Publisher\"=\"Example\"\n\
              \"DisplayIcon\"=\"{path}\"\n"
         )
+    }
+
+    #[test]
+    fn scans_flatpak_wine_prefixes_read_only_and_discovers_registered_apps() {
+        let temp = TestDirectory::new();
+        let data_directory = temp.path().join("flatpak-data");
+        fs::create_dir(&data_directory).unwrap();
+        let prefix = write_prefix(&data_directory, "wine-test", "win64");
+        let registration = reg_section(
+            "Example Trader",
+            "C:\\\\Program Files\\\\Example\\\\terminal.ico",
+        );
+        fs::write(
+            prefix.join("system.reg"),
+            format!("WINE REGISTRY Version 2\n#arch=win64\n{registration}"),
+        )
+        .unwrap();
+        let before = fs::read(prefix.join("system.reg")).unwrap();
+
+        let report = scan_flatpak_wine_applications(&data_directory).unwrap();
+
+        assert_eq!(report.scanned_prefixes, 1);
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Example Trader");
+        assert_eq!(report.applications[0].prefix_name, "wine-test");
+        assert_eq!(report.applications[0].architecture, ApplicationArchitecture::Win64);
+        assert_eq!(fs::read(prefix.join("system.reg")).unwrap(), before);
+    }
+
+    #[test]
+    fn flatpak_wine_discovery_skips_symlinked_prefixes() {
+        let temp = TestDirectory::new();
+        let data_directory = temp.path().join("flatpak-data");
+        fs::create_dir(&data_directory).unwrap();
+        let outside = write_prefix(temp.path(), "wine-outside", "win64");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, data_directory.join("wine-linked")).unwrap();
+
+        let report = scan_flatpak_wine_applications(&data_directory).unwrap();
+
+        assert_eq!(report.scanned_prefixes, 0);
+        assert!(report.applications.is_empty());
     }
 
     #[test]

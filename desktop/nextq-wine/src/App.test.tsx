@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import App from "./App";
+import App, { ExternalWineApplications } from "./App";
 
 describe("desktop foundation", () => {
   afterEach(() => {
@@ -83,5 +83,29 @@ describe("desktop foundation", () => {
     await user.click(screen.getByRole("button", { name: "Diagnostics & logs" }));
     expect(screen.getByRole("heading", { name: "Diagnostics & logs" })).toBeTruthy();
     expect(screen.getByText(/Open the native desktop app/)).toBeTruthy();
+  });
+
+  it("shows external Wine applications as read-only and without launch controls", () => {
+    render(
+      <ExternalWineApplications
+        report={{
+          scannedPrefixes: 1,
+          applications: [{
+            id: "wine-hfm:registry:example",
+            name: "HFM MetaTrader 5",
+            publisher: "MetaQuotes Ltd.",
+            version: "5.00",
+            architecture: "win64",
+            prefixName: "wine-hfm",
+          }],
+          warnings: [],
+        }}
+      />,
+    );
+
+    expect(screen.getByText("HFM MetaTrader 5")).toBeTruthy();
+    expect(screen.getByText("wine-hfm · read-only")).toBeTruthy();
+    expect(screen.getByText(/NextQ cannot launch or change their prefixes/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
